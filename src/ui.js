@@ -109,8 +109,7 @@
   // the table does not shrink as rows are added.
   let zoomSizes = [50];
   let activeTile = null; // a tapped tile: its group shows the handle to move it by
-  const autoSort = new Map(); // player → 'runs' | 'groups': sort again after every draw
-  const lastSort = new Map();
+  const lastSort = new Map(); // `${game id}/${seat}` → the sort button last tapped once
   let cw = 50; // a cell of the rack
   let ch = 66;
   let bw = 50; // a cell of the table, which can be zoomed on its own
@@ -150,6 +149,7 @@
     [1, 'Normal'],
     [0.35, 'Fast'],
   ];
+  const AUTO_SORT_KEEP = 30; // games whose auto-sort choice is remembered
   const DEFAULT_CHEER = 'Rummi Time!';
   const OLD_DEFAULT_CHEER = 'Scrabalicious!'; // what earlier versions saved when nothing was typed
   const settings = {
@@ -163,6 +163,7 @@
     hostedGames: [], // online games started here, so they can be tidied away later
     registerSkipped: false, // asked to register once and chose to wait
     hintsUsed: {}, // gid → { seat: hints used }, so that reloading a game does not give hints back
+    autoSort: {}, // gid → { seat: 'runs' | 'groups' }: racks kept sorted in that game, also after switching away and back
     parked: null, // a local game set aside while an online game is played
     logOpen: false, // the move log beside the table: folded away unless opened
     endAtFirstOut: false, // new games end when the first player has used all their tiles
@@ -211,6 +212,14 @@
         if (seats && typeof seats === 'object') settings.hintsUsed[gid] = Object.fromEntries(Object.entries(seats).filter(([k, v]) => /^[0-3]$/.test(k) && Number.isInteger(v) && v >= 0 && v <= 999));
       }
     }
+    if (saved.autoSort && typeof saved.autoSort === 'object') {
+      for (const gid of Object.keys(saved.autoSort).filter(RK.lobby.isId).slice(-AUTO_SORT_KEEP)) {
+        const seats = saved.autoSort[gid];
+        if (!seats || typeof seats !== 'object') continue;
+        const ok = Object.fromEntries(Object.entries(seats).filter(([k, v]) => /^[0-3]$/.test(k) && (v === 'runs' || v === 'groups')));
+        if (Object.keys(ok).length) settings.autoSort[gid] = ok;
+      }
+    }
     if (saved.parked && typeof saved.parked.json === 'string' && Array.isArray(saved.parked.players)) settings.parked = saved.parked;
     settings.registerSkipped = saved.registerSkipped === true;
     settings.logOpen = saved.logOpen === true;
@@ -222,6 +231,27 @@
     settings.boardTile = Number.isInteger(saved.boardTile) && saved.boardTile >= 16 && saved.boardTile <= 150 ? saved.boardTile : 0;
   }
   const saveSettings = () => store.write('settings', settings);
+
+  // Auto-sort belongs to one game: each game remembers its own choice per
+  // seat, so switching between games puts every rack back the way it was kept.
+  const autoSortOf = (seat) => (game && seat !== null && seat >= 0 && (settings.autoSort[game.id] || {})[seat]) || null;
+  function setAutoSort(seat, mode) {
+    const seats = { ...(settings.autoSort[game.id] || {}) };
+    if (mode) seats[seat] = mode;
+    else delete seats[seat];
+    delete settings.autoSort[game.id]; // re-added last, so the most recently used games are kept
+    if (Object.keys(seats).length) settings.autoSort[game.id] = seats;
+    for (const gid of Object.keys(settings.autoSort).slice(0, -AUTO_SORT_KEEP)) delete settings.autoSort[gid];
+    saveSettings();
+  }
+  // Sorts again every rack on this computer that is kept sorted in this game.
+  function applyAutoSort() {
+    if (!game || game.over) return;
+    game.players.forEach((p, i) => {
+      const mode = autoSortOf(i);
+      if (mode && !p.isAI && !(config && config.players[i] && config.players[i].remote)) game.sortRack(p, mode);
+    });
+  }
 
   // On an iPhone or iPad the screen stays on while the game is open, unless the
   // player allows it to sleep. Asked again on coming back, as iOS can forget.
@@ -708,8 +738,8 @@
     const viewedHuman = view !== null && !game.players[view].isAI && !game.over;
     $('#btn-sort-runs').disabled = !viewedHuman;
     $('#btn-sort-groups').disabled = !viewedHuman;
-    $('#btn-sort-runs').classList.toggle('auto', autoSort.get(view) === 'runs');
-    $('#btn-sort-groups').classList.toggle('auto', autoSort.get(view) === 'groups');
+    $('#btn-sort-runs').classList.toggle('auto', autoSortOf(view) === 'runs');
+    $('#btn-sort-groups').classList.toggle('auto', autoSortOf(view) === 'groups');
     // an online game has hints only if its host allowed them, a few for each player
     const hintsHere = !isOnline() || hintMax() > 0;
     $('#btn-hint').hidden = !hintsHere;
@@ -1588,7 +1618,7 @@
     if (!humanTurn()) return;
     const who = game.current;
     game.drawAndPass();
-    if (autoSort.has(who)) game.sortRack(game.players[who], autoSort.get(who));
+    if (autoSortOf(who)) game.sortRack(game.players[who], autoSortOf(who));
     afterHumanAction();
   });
 
@@ -1727,16 +1757,17 @@
   for (const [id, mode] of [['#btn-sort-runs', 'runs'], ['#btn-sort-groups', 'groups']]) {
     $(id).addEventListener('click', () => {
       if (view === null || game.players[view].isAI || game.over) return;
-      if (autoSort.get(view) === mode) {
-        autoSort.delete(view);
-        lastSort.delete(view);
+      const key = `${game.id}/${view}`;
+      if (autoSortOf(view) === mode) {
+        setAutoSort(view, null);
+        lastSort.delete(key);
         toast('Auto-sort is off.');
-      } else if (lastSort.get(view) === mode) {
-        autoSort.set(view, mode);
-        toast('Auto-sort is on: your rack is sorted again after every tile you draw.');
+      } else if (lastSort.get(key) === mode) {
+        setAutoSort(view, mode);
+        toast('Auto-sort is on for this game: your rack is sorted again after every tile you draw.');
       } else {
-        autoSort.delete(view);
-        lastSort.set(view, mode);
+        if (autoSortOf(view)) setAutoSort(view, null);
+        lastSort.set(key, mode);
       }
       game.sortRack(game.players[view], mode);
       render();
@@ -1870,6 +1901,7 @@
     statusOverride = '';
     buildPlayers();
     buildTiles();
+    applyAutoSort();
     renderInstant();
     toast(`Loaded “${name}”.`);
     // a move that was already made only needs the turn to be passed on
@@ -3557,6 +3589,7 @@
     statusOverride = '';
     buildPlayers();
     buildTiles();
+    applyAutoSort();
     // Everyone at the table goes into the recently-played list, to be invited
     // again by handle. After a private game they become friends too; the
     // strangers of a random game do not.
@@ -3729,6 +3762,7 @@
       if (!config.players[i].remote) next.players[i].rack = SY.mergeRack(game.players[i].rack, next.players[i].rack);
     }
     game = next;
+    applyAutoSort(); // a tile drawn for a skipped turn lands in its place
     applyMetaNames();
     indexTiles();
     clearHint();
@@ -5558,7 +5592,6 @@
     clearHint();
     hideMoveBox();
     $('#log-list')._count = -1;
-    autoSort.clear();
     lastSort.clear();
     activeTile = null;
     if (isOnline()) {
