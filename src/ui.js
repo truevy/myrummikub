@@ -463,10 +463,28 @@
     toastTimer = setTimeout(() => el.classList.remove('show'), 2400);
   }
 
+  // Every tile is a picture in src/tiles: green-07.png, joker.png and so on. A
+  // joker that stands for a tile has the picture without the word JOKER, which
+  // leaves room for the number (see docs/tiles.md).
+  const tileArt = (t, stands) =>
+    `src/tiles/${t.joker ? (stands ? 'joker-on-table' : 'joker') : `${RK.COLOR_NAMES[t.color]}-${String(t.value).padStart(2, '0')}`}.png`;
+
+  // Loaded once at the start, so that no tile appears without its picture.
+  const tilePictures = [];
+  function loadTilePictures() {
+    const all = [{ joker: true }];
+    for (let color = 0; color < 4; color++) for (let value = 1; value <= 13; value++) all.push({ color, value });
+    for (const src of [...all.map((t) => tileArt(t)), tileArt({ joker: true }, true)]) {
+      const img = new Image();
+      img.src = src;
+      tilePictures.push(img);
+    }
+  }
+
   function miniTile(t, small, extra = '') {
     const cls = t.joker ? 'joker' : 'c' + t.color;
     const stands = t.joker && t.rep ? `<i class="jv ${t.rep.colors.length === 1 ? 'c' + t.rep.colors[0] : 'multi'}">${t.rep.value}</i>` : '';
-    return `<span class="mini ${cls}${small ? ' small' : ''} ${extra}">${t.joker ? '😛' + stands : t.value}</span>`;
+    return `<span class="mini ${cls}${small ? ' small' : ''} ${extra}" style="background-image:url(${tileArt(t, stands)})"><span class="n">${t.joker ? '😛' : t.value}</span>${stands}</span>`;
   }
 
   const clock = (ms) => (ms ? new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '');
@@ -665,6 +683,7 @@
       el.innerHTML = t.joker
         ? '<span class="num">😛</span><span class="ring">JOKER</span>'
         : `<span class="num">${t.value}</span><span class="ring"></span>`;
+      el.style.backgroundImage = `url(${tileArt(t)})`;
       layer.appendChild(el);
       tileEls.set(t.id, el);
       tileById.set(t.id, t);
@@ -875,6 +894,7 @@
       }
       if (el._joker !== html) {
         el.querySelector('.ring').innerHTML = html;
+        el.style.backgroundImage = `url(${tileArt(t, !!(info && info.value))})`;
         el._joker = html;
       }
       el.classList.toggle('stands', !!(info && info.value));
@@ -5636,7 +5656,7 @@
             <div class="crown">👑</div>
             <div class="flip"><div class="inner">
               <div class="face back"></div>
-              <div class="face front mini c${t.color}" style="width:100%;height:100%">${t.value}</div>
+              <div class="face front mini c${t.color}" style="width:100%;height:100%;background-image:url(${tileArt(t)})"><span class="n">${t.value}</span></div>
             </div></div>
             <div class="avatar">${face(i)}</div>
             <div class="who">${esc(game.players[i].name)}</div>
@@ -5911,5 +5931,6 @@
     if (url) handleUrl(url);
     else if (!maybeOfferApple()) scheduleActiveGames();
   }
+  loadTilePictures();
   init();
 })();
